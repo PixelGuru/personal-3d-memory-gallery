@@ -32,7 +32,6 @@ export async function fetchPhotosByTag(
     tag: string = DEFAULT_CLOUDINARY_TAG
 ): Promise<CloudinaryPhotoItem[]> {
     const listUrl = `https://res.cloudinary.com/${CLOUD_NAME}/image/list/${encodeURIComponent(tag)}.json`;
-    console.log('[CloudinaryTag] Fetching tag list:', listUrl);
 
     const res = await fetch(listUrl);
     if (!res.ok) {
@@ -50,6 +49,5 @@ export async function fetchPhotosByTag(
         note: `Ảnh ${idx + 1}`
     }));
 
-    console.log(`[CloudinaryTag] Found ${items.length} photos for tag "${tag}"`);
     return items;
 }

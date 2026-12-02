@@ -7,47 +7,46 @@ interface ChordStep {
 // Nostalgic C major / A minor progression (~72 BPM, 8th note = 416ms)
 const PROGRESSION: ChordStep[] = [
   {
+    bass: 65.41, // C2
+    pad: [130.81, 196.0, 246.94, 329.63], // Cmaj7
+    melody: [523.25, null, 493.88, 440.0, 392.0, null, 440.0, null]
+  },
+  {
+    bass: 55.0, // A1
+    pad: [110.0, 164.81, 196.0, 261.63], // Am7
+    melody: [392.0, null, 329.63, 293.66, 329.63, null, null, null]
+  },
+  {
     bass: 87.31, // F2
     pad: [174.61, 220.0, 261.63, 329.63], // Fmaj7
-    melody: [523.25, 659.25, 587.33, 523.25, 440.0, 523.25, 659.25, null]
+    melody: [440.0, null, 523.25, 659.25, 587.33, null, 523.25, null]
   },
   {
     bass: 98.0, // G2
     pad: [196.0, 246.94, 293.66, 329.63], // G6
-    melody: [587.33, 659.25, 783.99, 659.25, 587.33, 493.88, 587.33, null]
+    melody: [493.88, null, 392.0, 440.0, 493.88, null, 392.0, null]
   },
   {
     bass: 82.41, // E2
     pad: [164.81, 196.0, 246.94, 293.66], // Em7
-    melody: [493.88, 587.33, 659.25, 783.99, 659.25, 587.33, 493.88, null]
+    melody: [659.25, null, 587.33, 523.25, 493.88, null, 523.25, null]
   },
   {
-    bass: 110.0, // A2
-    pad: [220.0, 261.63, 329.63, 392.0], // Am7
-    melody: [523.25, 659.25, 880.0, 783.99, 659.25, 523.25, 440.0, null]
+    bass: 55.0, // A1
+    pad: [110.0, 164.81, 196.0, 261.63], // Am7
+    melody: [440.0, null, 392.0, 329.63, 261.63, null, 293.66, null]
   },
   {
     bass: 73.42, // D2
-    pad: [146.83, 220.0, 261.63, 329.63], // Dm9
-    melody: [440.0, 523.25, 659.25, 587.33, 523.25, 440.0, 392.0, null]
+    pad: [146.83, 220.0, 261.63, 349.23], // Dm9
+    melody: [329.63, null, 392.0, 440.0, 523.25, null, 440.0, null]
   },
   {
     bass: 98.0, // G2
-    pad: [196.0, 246.94, 293.66, 349.23], // G7
-    melody: [392.0, 493.88, 587.33, 659.25, 587.33, 493.88, 440.0, 392.0]
-  },
-  {
-    bass: 65.41, // C2
-    pad: [130.81, 196.0, 246.94, 293.66], // Cmaj9
-    melody: [329.63, 392.0, 493.88, 523.25, 659.25, 587.33, 523.25, null]
-  },
-  {
-    bass: 65.41, // C2
-    pad: [130.81, 196.0, 261.63, 329.63], // Cmaj7
-    melody: [523.25, 392.0, 329.63, 392.0, 523.25, null, null, null]
+    pad: [196.0, 246.94, 349.23, 392.0], // G7sus4
+    melody: [392.0, null, 329.63, 293.66, 261.63, null, null, null]
   }
 ];
-
 const EIGHTH_NOTE_MS = 415;
 
 export class AmbientAudio {
@@ -100,7 +99,7 @@ export class AmbientAudio {
       this.ctx = new AudioCtx();
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
+      void this.ctx.resume().catch(() => { });
     }
 
     const now = this.ctx.currentTime;

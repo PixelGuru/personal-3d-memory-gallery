@@ -219,7 +219,7 @@ body {
 }
 
 .hud-layer .hud-library-btn {
-  /* display: none; */
+  display: none;
 }
 
 .reset-btn[hidden],

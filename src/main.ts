@@ -79,6 +79,8 @@ class MemoryCubeApp {
     this.sceneManager.onFrame((delta, elapsed) => {
       if (this.mode === 'CUBE') {
         this.cubeManager.update(delta, this.prefs.reducedMotion);
+      } else if (this.mode === 'EXPLODING') {
+        this.memoryGallery.advanceOrbitClock(delta, elapsed, this.prefs.reducedMotion);
       } else if (this.mode === 'GALLERY') {
         this.memoryGallery.update(
           delta,
@@ -87,6 +89,11 @@ class MemoryCubeApp {
           this.animationController.getGalleryCameraZ(),
           this.prefs.reducedMotion
         );
+      } else if (this.mode === 'RESETTING') {
+        const blend = this.animationController.getResetRotationBlend();
+        if (blend > 0) {
+          this.cubeManager.update(delta * blend, this.prefs.reducedMotion);
+        }
       }
     });
 
@@ -140,6 +147,7 @@ class MemoryCubeApp {
         await this.library.updateNote(photoId, note);
       },
       onClose: () => {
+        this.notePanel.hide();
         this.memoryGallery.deselectTile(this.prefs.reducedMotion);
       },
       onNavigate: (direction) => {

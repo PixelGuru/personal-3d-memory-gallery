@@ -1,8 +1,13 @@
-import { IndexedDBStorage } from '../storage/IndexedDBStorage';
+import {
+  fetchPhotosByTag,
+  getCloudinaryPhotoUrl,
+  type CloudinaryPhotoItem
+} from '../data/cloudinaryPhotos';
 import type { MemoryPhoto, StorageStats } from '../types/memory';
-import { generateStarterMemories } from './StarterMemories';
 
 export const TOTAL_CUBE_TILES = 54;
+const FETCH_CONCURRENCY = 8;
+const CLOUDINARY_MAX_WIDTH = 640;
 
 export type LibraryListener = () => void;
 
@@ -47,7 +52,6 @@ export function buildShuffledCubeArrangement(
     if (photoIds.length >= TOTAL_CUBE_TILES) {
       slots = fisherYatesShuffle(photoIds).slice(0, TOTAL_CUBE_TILES);
     } else {
-      // Distribute unique photos evenly so each appears almost the same number of times.
       const basePool = fisherYatesShuffle(photoIds);
       while (slots.length < TOTAL_CUBE_TILES) {
         const chunk = fisherYatesShuffle(basePool);
@@ -59,7 +63,6 @@ export function buildShuffledCubeArrangement(
       slots = fisherYatesShuffle(slots);
     }
 
-    // Light adjacency de-clumping within each 3x3 face (indices face*9 .. face*9+8).
     for (let face = 0; face < 6; face++) {
       const base = face * 9;
       for (let cell = 0; cell < 9; cell++) {
@@ -70,7 +73,6 @@ export function buildShuffledCubeArrangement(
         const topNeighbor = row > 0 ? slots[idx - 3] : null;
 
         if (slots[idx] === leftNeighbor || slots[idx] === topNeighbor) {
-          // Find a swap target elsewhere in the cube that doesn't match its neighbors.
           for (let attempt = 0; attempt < 18; attempt++) {
             const swapIdx = Math.floor(Math.random() * TOTAL_CUBE_TILES);
             const candidate = slots[swapIdx];
@@ -95,7 +97,6 @@ export function buildShuffledCubeArrangement(
       tries++;
     }
     if (arraysEqual(result, previousArrangement)) {
-      // Deterministic rotation fallback if random attempts collided.
       const shifted = result.slice(1);
       shifted.push(result[0]);
       result = shifted;
@@ -105,15 +106,81 @@ export function buildShuffledCubeArrangement(
   return result;
 }
 
+async function fetchCloudinaryMemoryPhoto(
+  item: CloudinaryPhotoItem,
+  index: number,
+  url: string
+): Promise<MemoryPhoto | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      console.warn(`[PhotoLibrary] [${index}] HTTP ${res.status} for:`, url);
+      return null;
+    }
+
+    const blob = await res.blob();
+    if (blob.size === 0) {
+      console.warn(`[PhotoLibrary] [${index}] Empty blob for:`, url);
+      return null;
+    }
+
+    const mimeType = blob.type || 'image/jpeg';
+    const fileName = item.publicId.split('/').pop() || item.id;
+
+    return {
+      id: item.id || item.publicId,
+      imageBlob: blob,
+      thumbnailBlob: blob,
+      fileName,
+      dateAdded: Date.now() + index,
+      note: item.note ?? '',
+      metadata: {
+        width: 0,
+        height: 0,
+        size: blob.size,
+        type: mimeType
+      }
+    };
+  } catch (err) {
+    console.error(`[PhotoLibrary] [${index}] Fetch failed for ${url}:`, err);
+    return null;
+  }
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+
+  const runners = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (true) {
+        const currentIndex = nextIndex++;
+        if (currentIndex >= items.length) break;
+        results[currentIndex] = await worker(items[currentIndex], currentIndex);
+      }
+    }
+  );
+
+  await Promise.all(runners);
+  return results;
+}
+
 export class PhotoLibrary {
   private photos = new Map<string, MemoryPhoto>();
   private orderedIds: string[] = [];
-  private thumbnailUrls = new Map<string, string>();
+  private photoUrls = new Map<string, string>();
   private cubeArrangement: string[] = [];
   private listeners = new Set<LibraryListener>();
   private onDisposeIdsCallback?: (ids: string[]) => void;
 
-  constructor(private readonly storage: IndexedDBStorage) {}
+  constructor(_storage?: unknown, private readonly tag?: string) {
+    void _storage;
+  }
 
   setTextureDisposeHandler(handler: (ids: string[]) => void): void {
     this.onDisposeIdsCallback = handler;
@@ -131,43 +198,44 @@ export class PhotoLibrary {
   }
 
   async init(): Promise<void> {
-    await this.storage.init();
-    let stored = await this.storage.getAllPhotos();
-
-    const hasSeeded = await this.storage.getFlag('hasSeededStarterMemories');
-    if (stored.length === 0 && !hasSeeded) {
-      const starters = await generateStarterMemories();
-      await this.storage.addPhotos(starters);
-      await this.storage.setFlag('hasSeededStarterMemories', true);
-      stored = starters;
-    }
-
+    const startTime = performance.now();
     this.photos.clear();
     this.orderedIds = [];
-    for (const photo of stored) {
-      this.photos.set(photo.id, photo);
-      this.orderedIds.push(photo.id);
-    }
+    this.photoUrls.clear();
 
-    const savedArrangement = await this.storage.getCubeArrangement();
-    if (savedArrangement && this.isArrangementValid(savedArrangement)) {
-      this.cubeArrangement = savedArrangement;
-    } else {
-      this.cubeArrangement = buildShuffledCubeArrangement(this.orderedIds);
-      if (this.cubeArrangement.length > 0) {
-        await this.storage.saveCubeArrangement(this.cubeArrangement);
+    try {
+      const items = await fetchPhotosByTag(this.tag);
+      const urlByIndex = items.map((item) =>
+        getCloudinaryPhotoUrl(item.publicId, CLOUDINARY_MAX_WIDTH)
+      );
+
+      const loadedPhotos = await runWithConcurrency(
+        items,
+        FETCH_CONCURRENCY,
+        async (item, index) => fetchCloudinaryMemoryPhoto(item, index, urlByIndex[index])
+      );
+
+      for (let i = 0; i < items.length; i++) {
+        const photo = loadedPhotos[i];
+        if (photo) {
+          this.photos.set(photo.id, photo);
+          this.orderedIds.push(photo.id);
+          this.photoUrls.set(photo.id, urlByIndex[i]);
+        }
       }
+    } catch (err) {
+      console.error('[PhotoLibrary] Failed to load photos from Cloudinary tag:', err);
     }
-  }
 
-  private isArrangementValid(arrangement: string[]): boolean {
-    if (this.orderedIds.length === 0) return arrangement.length === 0;
-    if (arrangement.length !== TOTAL_CUBE_TILES) return false;
-    return arrangement.every((id) => this.photos.has(id));
+    this.cubeArrangement = buildShuffledCubeArrangement(this.orderedIds);
+    const elapsedSec = ((performance.now() - startTime) / 1000).toFixed(2);
+    console.log(`[PhotoLibrary] init() completed in ${elapsedSec}s:`, {
+      loadedCount: this.photos.size,
+      arrangementLength: this.cubeArrangement.length
+    });
   }
 
   getAllPhotos(): MemoryPhoto[] {
-    // Return newest first for library display
     const list: MemoryPhoto[] = [];
     for (let i = this.orderedIds.length - 1; i >= 0; i--) {
       const photo = this.photos.get(this.orderedIds[i]);
@@ -189,102 +257,76 @@ export class PhotoLibrary {
   }
 
   getThumbnailUrl(photoId: string): string | null {
-    const existing = this.thumbnailUrls.get(photoId);
-    if (existing) return existing;
-    const photo = this.photos.get(photoId);
-    if (!photo) return null;
-    const url = URL.createObjectURL(photo.thumbnailBlob);
-    this.thumbnailUrls.set(photoId, url);
-    return url;
+    return this.photoUrls.get(photoId) ?? null;
   }
 
   createFullPreviewUrl(photoId: string): string | null {
-    const photo = this.photos.get(photoId);
-    if (!photo) return null;
-    return URL.createObjectURL(photo.imageBlob);
+    return this.photoUrls.get(photoId) ?? null;
   }
 
   async addPhotos(newPhotos: MemoryPhoto[]): Promise<{ replacedStarters: string[] }> {
     if (newPhotos.length === 0) return { replacedStarters: [] };
 
-    // If the library currently only holds untouched starter memories (no user notes),
-    // retire them cleanly so the user's own photographs take center stage.
-    const untouchedStarters = this.getAllPhotos().filter(
-      (p) => p.metadata.isStarter && p.note.trim().length === 0
-    );
-    const hasOnlyUntouchedStarters =
-      untouchedStarters.length > 0 && untouchedStarters.length === this.photos.size;
-
-    const replacedStarters: string[] = [];
-    if (hasOnlyUntouchedStarters) {
-      for (const starter of untouchedStarters) {
-        replacedStarters.push(starter.id);
-      }
-      await this.storage.deletePhotos(replacedStarters);
-      this.removeLocalRecords(replacedStarters);
-    }
-
-    await this.storage.addPhotos(newPhotos);
     for (const photo of newPhotos) {
       this.photos.set(photo.id, photo);
       this.orderedIds.push(photo.id);
+      if (photo.imageBlob) {
+        this.photoUrls.set(photo.id, URL.createObjectURL(photo.imageBlob));
+      }
     }
 
-    // Refresh cube arrangement so new photos are immediately part of the collection/cube.
     this.cubeArrangement = buildShuffledCubeArrangement(this.orderedIds, this.cubeArrangement);
-    await this.storage.saveCubeArrangement(this.cubeArrangement);
-
     this.emit();
-    return { replacedStarters };
+    return { replacedStarters: [] };
   }
 
   async updateNote(photoId: string, note: string): Promise<void> {
     const photo = this.photos.get(photoId);
     if (!photo) return;
     photo.note = note;
-    await this.storage.updateNote(photoId, note);
     this.emit();
   }
 
   async deletePhotos(photoIds: string[]): Promise<void> {
     if (photoIds.length === 0) return;
-    await this.storage.deletePhotos(photoIds);
     this.removeLocalRecords(photoIds);
-
     this.cubeArrangement = buildShuffledCubeArrangement(this.orderedIds, this.cubeArrangement);
-    await this.storage.saveCubeArrangement(this.cubeArrangement);
     this.emit();
   }
 
   async deleteAllPhotos(): Promise<void> {
     const allIds = this.orderedIds.slice();
-    await this.storage.clearAllPhotos();
-    await this.storage.setFlag('hasSeededStarterMemories', true);
     this.removeLocalRecords(allIds);
     this.cubeArrangement = [];
-    await this.storage.saveCubeArrangement([]);
     this.emit();
   }
 
   async reshuffleCubeArrangement(): Promise<string[]> {
     this.cubeArrangement = buildShuffledCubeArrangement(this.orderedIds, this.cubeArrangement);
-    await this.storage.saveCubeArrangement(this.cubeArrangement);
     return this.cubeArrangement.slice();
   }
 
   async getStorageStats(): Promise<StorageStats> {
-    return this.storage.getStorageStats(this.getAllPhotos());
+    let totalBytes = 0;
+    for (const photo of this.photos.values()) {
+      totalBytes += photo.metadata.size || photo.imageBlob.size || 0;
+    }
+    return {
+      photoCount: this.photos.size,
+      totalBytes,
+      quotaBytes: undefined,
+    };
   }
 
   private removeLocalRecords(ids: string[]): void {
     const idSet = new Set(ids);
     for (const id of ids) {
       this.photos.delete(id);
-      const url = this.thumbnailUrls.get(id);
-      if (url) {
+      const url = this.photoUrls.get(id);
+      if (url && url.startsWith('blob:')) {
         URL.revokeObjectURL(url);
-        this.thumbnailUrls.delete(id);
       }
+      this.photoUrls.delete(id);
     }
     this.orderedIds = this.orderedIds.filter((id) => !idSet.has(id));
     if (this.onDisposeIdsCallback && ids.length > 0) {

@@ -7,12 +7,13 @@ import { SceneManager } from './SceneManager';
 
 export class AnimationController {
   private activeTimeline: gsap.core.Timeline | null = null;
+  private resetRotationBlend = 0;
 
   constructor(
     private readonly sceneManager: SceneManager,
     private readonly cubeManager: CubeManager,
     private readonly memoryGallery: MemoryGallery
-  ) { }
+  ) {}
 
   getGalleryCameraZ(): number {
     const w = window.innerWidth || 1;
@@ -23,21 +24,26 @@ export class AnimationController {
     return 13.2;
   }
 
-  async explodeCubeToGallery(reducedMotion: boolean, elapsed = 0): Promise<void> {
+  getResetRotationBlend(): number {
+    return this.resetRotationBlend;
+  }
+
+  async explodeCubeToGallery(reducedMotion: boolean): Promise<void> {
     this.killActive();
     this.cubeManager.cubeGroup.updateMatrixWorld(true);
     this.memoryGallery.setPaused(true);
-    this.memoryGallery.attachCubeTiles(this.cubeManager.tiles, elapsed);
+    this.memoryGallery.attachCubeTiles(this.cubeManager.tiles);
 
     const camera = this.sceneManager.camera;
     const targetCamZ = this.getGalleryCameraZ();
     const tiles = this.cubeManager.tiles;
-    const maxStagger =
-      reducedMotion || tiles.length === 0
-        ? 0
-        : ((tiles.length - 1) % 9) * 0.045 + Math.floor((tiles.length - 1) / 9) * 0.08;
-    const tileDur = reducedMotion ? 0.6 : 3.1;
-    const totalDuration = reducedMotion ? 0.7 : Math.max(3.8, maxStagger + tileDur);
+    const tileDur = reducedMotion ? 0.6 : 3.0;
+    const maxStagger = reducedMotion ? 0 : 8 * 0.04 + 5 * 0.07;
+    const totalDuration = tileDur + maxStagger;
+
+    const liveEndPos = new THREE.Vector3();
+    const liveEndQuat = new THREE.Quaternion();
+    const midPos = new THREE.Vector3();
 
     return new Promise((resolve) => {
       const tl = gsap.timeline({
@@ -73,7 +79,7 @@ export class AnimationController {
         0
       );
 
-      // Camera smoothly opens up to a slightly elevated angle showing the circular orbit
+      // Camera glides smoothly into the slightly elevated circular gallery vantage point
       tl.to(
         camera.position,
         {
@@ -81,7 +87,7 @@ export class AnimationController {
           y: 1.65,
           z: targetCamZ,
           duration: totalDuration,
-          ease: 'power2.inOut',
+          ease: 'sine.inOut',
           onUpdate: () => camera.lookAt(0, 0, 0)
         },
         0
@@ -92,18 +98,11 @@ export class AnimationController {
         const startPos = tile.group.position.clone();
         const startQuat = tile.group.quaternion.clone();
         const startScale = tile.group.scale.x;
-        const endPos = tile.galleryAnchorPos.clone();
-        const endQuat = tile.galleryAnchorQuat.clone();
 
-        // Subtle curved arc midpoint outward from cube center
         const radial = startPos.clone().normalize();
         if (radial.lengthSq() < 0.001) radial.set(0, 0, 1);
-        const midPos = startPos
-          .clone()
-          .lerp(endPos, 0.42)
-          .addScaledVector(radial, reducedMotion ? 0.25 : 1.45);
 
-        const stagger = reducedMotion ? 0 : (i % 9) * 0.045 + Math.floor(i / 9) * 0.08;
+        const stagger = reducedMotion ? 0 : (i % 9) * 0.04 + Math.floor(i / 9) * 0.07;
         const proxy = { t: 0 };
 
         tl.to(
@@ -111,18 +110,25 @@ export class AnimationController {
           {
             t: 1,
             duration: tileDur,
-            ease: 'power2.inOut',
+            ease: 'sine.inOut',
             onUpdate: () => {
               const p = proxy.t;
-              // Quadratic Bezier interpolation: start -> mid -> end
+              // Track the live orbiting target so each tile merges seamlessly into motion with zero hitch
+              this.memoryGallery.getOrbitTransform(tile, liveEndPos, liveEndQuat, reducedMotion);
+
+              midPos
+                .copy(startPos)
+                .lerp(liveEndPos, 0.42)
+                .addScaledVector(radial, reducedMotion ? 0.25 : 1.4);
+
               const inv = 1 - p;
               tile.group.position.set(
-                inv * inv * startPos.x + 2 * inv * p * midPos.x + p * p * endPos.x,
-                inv * inv * startPos.y + 2 * inv * p * midPos.y + p * p * endPos.y,
-                inv * inv * startPos.z + 2 * inv * p * midPos.z + p * p * endPos.z
+                inv * inv * startPos.x + 2 * inv * p * midPos.x + p * p * liveEndPos.x,
+                inv * inv * startPos.y + 2 * inv * p * midPos.y + p * p * liveEndPos.y,
+                inv * inv * startPos.z + 2 * inv * p * midPos.z + p * p * liveEndPos.z
               );
 
-              tile.group.quaternion.slerpQuaternions(startQuat, endQuat, p);
+              tile.group.quaternion.slerpQuaternions(startQuat, liveEndQuat, p);
               const s = THREE.MathUtils.lerp(startScale, GALLERY_CARD_SCALE, p);
               tile.group.scale.setScalar(s);
               tile.setCropProgress(p);
@@ -143,45 +149,51 @@ export class AnimationController {
     this.memoryGallery.deselectTile(true);
     this.memoryGallery.setPaused(true);
 
+    // Ensure shuffled textures are ready before final snap so onComplete has zero async delay
+    await this.cubeManager.syncWithLibrary(newArrangement);
+
     const camera = this.sceneManager.camera;
     const cubeBaseZ = this.sceneManager.computeBaseDistance(window.innerWidth, window.innerHeight);
 
-    // Prepare cube target world matrix at a clean three-quarter orientation
     this.cubeManager.cubeGroup.scale.setScalar(1);
-    this.cubeManager.cubeGroup.updateMatrixWorld(true);
-    const cubeWorldMatrix = this.cubeManager.cubeGroup.matrixWorld.clone();
-    const cubeWorldQuat = new THREE.Quaternion();
-    this.cubeManager.cubeGroup.getWorldQuaternion(cubeWorldQuat);
-
-    // Trigger texture updates in background during flight so onComplete doesn't stall
-    const syncPromise = this.cubeManager.syncWithLibrary(newArrangement);
+    this.resetRotationBlend = 0;
 
     const tiles = this.cubeManager.tiles;
     const extraTiles = this.memoryGallery.getExtraTiles();
-    const maxStagger =
-      reducedMotion || tiles.length === 0
-        ? 0
-        : ((tiles.length - 1) % 9) * 0.04 + Math.floor((tiles.length - 1) / 9) * 0.055;
-    const tileDur = reducedMotion ? 0.55 : 2.95;
-    const convergeDur = reducedMotion ? 0.65 : Math.max(3.45, maxStagger + tileDur);
+    const tileDur = reducedMotion ? 0.55 : 2.9;
+    const maxStagger = reducedMotion ? 0 : 8 * 0.035 + 5 * 0.05;
+    const convergeDur = tileDur + maxStagger;
 
-    // Ensure library reference is acknowledged (sync already uses library)
+    const liveWorldQuat = new THREE.Quaternion();
+    const liveTargetPos = new THREE.Vector3();
+    const liveTargetQuat = new THREE.Quaternion();
+    const midPos = new THREE.Vector3();
+
     void library;
 
     return new Promise((resolve) => {
       const tl = gsap.timeline({
         onComplete: () => {
+          this.resetRotationBlend = 1;
           this.memoryGallery.clearExtraTiles();
           this.memoryGallery.hide();
           this.cubeManager.reattachAllTilesToCube();
           this.activeTimeline = null;
-
-          // Ensure any late texture sync finishes cleanly without blocking frame transition
-          void syncPromise;
           resolve();
         }
       });
       this.activeTimeline = tl;
+
+      // Smoothly ramp cube rotation up during the second half of convergence so handoff is seamless
+      tl.to(
+        this,
+        {
+          resetRotationBlend: 1,
+          duration: convergeDur * 0.55,
+          ease: 'sine.inOut'
+        },
+        convergeDur * 0.45
+      );
 
       // Return camera smoothly to Cube Mode distance
       tl.to(
@@ -191,7 +203,7 @@ export class AnimationController {
           y: 0,
           z: cubeBaseZ,
           duration: convergeDur,
-          ease: 'power2.inOut',
+          ease: 'sine.inOut',
           onUpdate: () => camera.lookAt(0, 0, 0)
         },
         0
@@ -205,8 +217,8 @@ export class AnimationController {
             x: 0,
             y: 0,
             z: 0,
-            duration: convergeDur * 0.75,
-            ease: 'power2.inOut'
+            duration: convergeDur * 0.72,
+            ease: 'sine.inOut'
           },
           0
         );
@@ -216,8 +228,8 @@ export class AnimationController {
             x: 0.01,
             y: 0.01,
             z: 0.01,
-            duration: convergeDur * 0.75,
-            ease: 'power2.inOut'
+            duration: convergeDur * 0.72,
+            ease: 'sine.inOut'
           },
           0
         );
@@ -250,25 +262,15 @@ export class AnimationController {
         convergeDur * 0.48
       );
 
-      // Animate each of the 54 tiles along a graceful inward curve to its exact cube face slot
+      // Animate each of the 54 tiles along a graceful inward curve to its live rotating cube slot
       for (let i = 0; i < tiles.length; i++) {
         const tile = tiles[i];
         const startPos = tile.group.position.clone();
         const startQuat = tile.group.quaternion.clone();
         const startScale = tile.group.scale.x;
 
-        const targetPos = tile.cubeLocalPos.clone().applyMatrix4(cubeWorldMatrix);
-        const targetQuat = cubeWorldQuat.clone().multiply(tile.cubeLocalQuat);
-
-        // Gentle orbital swirl midpoint as memories gather
         const swirlAngle = (i / tiles.length) * Math.PI * 0.65;
-        const midPos = startPos.clone().lerp(targetPos, 0.52);
-        if (!reducedMotion) {
-          midPos.x += Math.cos(swirlAngle) * 0.75;
-          midPos.y += Math.sin(swirlAngle) * 0.5;
-        }
-
-        const stagger = reducedMotion ? 0 : (i % 9) * 0.04 + Math.floor(i / 9) * 0.055;
+        const stagger = reducedMotion ? 0 : (i % 9) * 0.035 + Math.floor(i / 9) * 0.05;
         const proxy = { t: 0 };
 
         tl.to(
@@ -276,16 +278,30 @@ export class AnimationController {
           {
             t: 1,
             duration: tileDur,
-            ease: 'power2.inOut',
+            ease: 'sine.inOut',
             onUpdate: () => {
               const p = proxy.t;
+              this.cubeManager.cubeGroup.updateMatrixWorld(true);
+              this.cubeManager.cubeGroup.getWorldQuaternion(liveWorldQuat);
+
+              liveTargetPos
+                .copy(tile.cubeLocalPos)
+                .applyMatrix4(this.cubeManager.cubeGroup.matrixWorld);
+              liveTargetQuat.copy(liveWorldQuat).multiply(tile.cubeLocalQuat);
+
+              midPos.copy(startPos).lerp(liveTargetPos, 0.52);
+              if (!reducedMotion) {
+                midPos.x += Math.cos(swirlAngle) * 0.72;
+                midPos.y += Math.sin(swirlAngle) * 0.48;
+              }
+
               const inv = 1 - p;
               tile.group.position.set(
-                inv * inv * startPos.x + 2 * inv * p * midPos.x + p * p * targetPos.x,
-                inv * inv * startPos.y + 2 * inv * p * midPos.y + p * p * targetPos.y,
-                inv * inv * startPos.z + 2 * inv * p * midPos.z + p * p * targetPos.z
+                inv * inv * startPos.x + 2 * inv * p * midPos.x + p * p * liveTargetPos.x,
+                inv * inv * startPos.y + 2 * inv * p * midPos.y + p * p * liveTargetPos.y,
+                inv * inv * startPos.z + 2 * inv * p * midPos.z + p * p * liveTargetPos.z
               );
-              tile.group.quaternion.slerpQuaternions(startQuat, targetQuat, p);
+              tile.group.quaternion.slerpQuaternions(startQuat, liveTargetQuat, p);
               tile.group.scale.setScalar(THREE.MathUtils.lerp(startScale, 1, p));
               tile.setCropProgress(1 - p);
               tile.setOpacity(1);

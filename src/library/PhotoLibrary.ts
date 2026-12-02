@@ -228,12 +228,7 @@ export class PhotoLibrary {
     }
 
     this.cubeArrangement = buildShuffledCubeArrangement(this.orderedIds);
-    const elapsedSec = ((performance.now() - startTime) / 1000).toFixed(2);
-    console.log(`[PhotoLibrary] init() completed in ${elapsedSec}s:`, {
-      loadedCount: this.photos.size,
-      arrangementLength: this.cubeArrangement.length
-    });
-  }
+    const elapsedSec = ((performance.now() - startTime) / 1000).toFixed(2);  }
 
   getAllPhotos(): MemoryPhoto[] {
     const list: MemoryPhoto[] = [];
